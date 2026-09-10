@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { useAuth } from "../context/AuthContext";
@@ -6,6 +6,43 @@ import { useAuth } from "../context/AuthContext";
 interface ChatMessage {
   role: "user" | "assistant";
   text: string;
+}
+
+/** Renders the limited Markdown the assistant actually produces (**bold**
+ * and the occasional table) as safe React elements -- no markdown library,
+ * no dangerouslySetInnerHTML. A markdown table row is flattened into a
+ * plain "cell — cell — cell" line rather than an actual <table>, since a
+ * 360px chat bubble has no room for real table columns; separator rows
+ * (|---|---|) are dropped entirely. Everything else passes through as
+ * plain text, one <div> per line so blank lines still read as paragraph
+ * breaks without relying on whitespace-pre-wrap. */
+function renderAssistantText(text: string): ReactNode {
+  const isTableSeparator = (line: string) => /^\s*\|?[\s:|-]+\|?\s*$/.test(line) && line.includes("-");
+  const looksLikeTableRow = (line: string) => (line.match(/\|/g) || []).length >= 2;
+  const toPlainRow = (line: string) =>
+    line.split("|").map((cell) => cell.trim()).filter(Boolean).join(" — ");
+
+  const renderInlineBold = (line: string, key: number): ReactNode => {
+    const parts = line.split(/(\*\*[^*]+\*\*)/g).filter((p) => p !== "");
+    return (
+      <Fragment key={key}>
+        {parts.map((part, i) =>
+          part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+            <strong key={i}>{part.slice(2, -2)}</strong>
+          ) : (
+            <span key={i}>{part}</span>
+          )
+        )}
+      </Fragment>
+    );
+  };
+
+  const lines = text.split("\n").filter((line) => !isTableSeparator(line));
+  return lines.map((line, i) => {
+    if (line.trim() === "") return <div key={i} className="h-2" />;
+    const content = looksLikeTableRow(line) ? toPlainRow(line) : line;
+    return <div key={i}>{renderInlineBold(content, i)}</div>;
+  });
 }
 
 /** Pulls a route param out of the current path without relying on
@@ -131,7 +168,7 @@ export function FloatingAssistant() {
                         : "mr-auto bg-[#f4f5f6] text-[#222]"
                     }`}
                   >
-                    {m.text}
+                    {m.role === "assistant" ? renderAssistantText(m.text) : m.text}
                   </div>
                 ))}
                 {sending && (

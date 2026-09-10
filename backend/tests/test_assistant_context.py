@@ -166,8 +166,8 @@ check("'What do I fix...' no longer hallucinates the old 'you can submit with is
 reply = ask(submitter_finance, "Explain my current issues.")
 check("'Explain my current issues.' includes both real Finance issues",
       "Unknown employee" in reply and "Unusual overtime" in reply)
-check("'Explain my current issues.' includes a recommended action per issue",
-      "Recommended action" in reply)
+check("'Explain my current issues.' includes what to do per issue",
+      "What to do:" in reply)
 
 # 4. "Which rows need attention?"
 reply = ask(submitter_finance, "Which rows need attention?")
@@ -262,6 +262,99 @@ db.commit()
 reply = ask(specialist, "What needs my attention?")
 check("Clean dashboard: Specialist is told there are no unresolved issues",
       reply.strip() == "There are no unresolved issues requiring your attention.")
+
+# --- Correction-query status: generic across every department ---------------
+# Bug this covers: "How many queries do I have?" / "What is Payroll waiting
+# for from me?" gave the exact same unhelpful deflection to every Submitter
+# regardless of department or actual query state, because the mock fallback
+# had no intent bucket for query-status questions at all. The fix
+# (_correction_query_summary in assistant_service.py) is driven ONLY by
+# whichever submission build_context() already resolved from
+# user.department_id -- no department name or username appears in the fix
+# itself. To prove that genuinely, these tests use THREE separate
+# departments, including one ("Logistics") created here for the first time
+# in this file and never referenced anywhere else in the codebase --
+# standing in for a department created in the future, after this code was
+# written, that must work with zero code changes.
+
+submitter_ops = m.User(
+    email="j.tetteh@company.com", name="J. Tetteh", initials="JT",
+    role=m.Role.submitter, password_hash="x", department_id=ops.id,
+)
+db.add(submitter_ops)
+db.flush()
+
+logistics = m.Department(name="Logistics", contact_email="logistics@company.com")
+db.add(logistics)
+db.flush()
+submitter_logistics = m.User(
+    email="p.mensimah@company.com", name="P. Mensimah", initials="PM",
+    role=m.Role.submitter, password_hash="x", department_id=logistics.id,
+)
+db.add(submitter_logistics)
+db.flush()
+sub_logistics = m.Submission(
+    cycle_id=cycle.id, department_id=logistics.id, version=1, is_current=True,
+    row_count=3, status=m.SubmissionStatus.query_sent, last_activity="Query sent",
+)
+db.add(sub_logistics)
+db.flush()
+log_row1 = m.SubmissionRow(submission_id=sub_logistics.id, row_index=1, staff_id="LG001",
+                            full_name="Test Employee One", overtime_hours=40, basic_pay=2000, allowances=80)
+log_row2 = m.SubmissionRow(submission_id=sub_logistics.id, row_index=2, staff_id="LG002",
+                            full_name="Test Employee Two", overtime_hours=10, basic_pay=1900, allowances=70)
+db.add_all([log_row1, log_row2])
+db.flush()
+log_exc_unanswered = m.Exception(
+    submission_id=sub_logistics.id, row_id=log_row1.id, row_label="Row 1", field="overtime_hours",
+    severity=m.ExceptionSeverity.high, source=m.ExceptionSource.ai,
+    issue_text="Overtime looks unusual", submitted_value="40", usual_value="8",
+    status=m.ExceptionStatus.query_open,  # queried, still awaiting reply
+)
+log_exc_answered = m.Exception(
+    submission_id=sub_logistics.id, row_id=log_row2.id, row_label="Row 2", field="allowances",
+    severity=m.ExceptionSeverity.med, source=m.ExceptionSource.ai,
+    issue_text="Allowance looks unusual", submitted_value="70", usual_value="50",
+    status=m.ExceptionStatus.query_answered,  # queried and already answered
+)
+db.add_all([log_exc_unanswered, log_exc_answered])
+db.flush()
+logistics_query = m.CorrectionQuery(
+    department_id=logistics.id, cycle_id=cycle.id, submission_id=sub_logistics.id,
+    to_emails="p.mensimah@company.com", subject="August payroll -- 2 items to confirm",
+    body="...", status=m.QueryStatus.sent,
+    exception_ids=[log_exc_unanswered.id, log_exc_answered.id],
+)
+db.add(logistics_query)
+db.commit()
+
+# 16. Operations submitter (no query ever sent) -- must say so plainly, not
+# deflect to a generic capabilities message.
+for q in ("How many queries do I have?", "What is Payroll waiting for from me?"):
+    reply = ask(submitter_ops, q)
+    check(f"Operations submitter: '{q}' correctly reports no correction queries",
+          "no correction queries" in reply.lower())
+
+# 17. Finance submitter (no query ever sent) -- same generic behaviour, a
+# second department, proving this isn't hardcoded to Operations either.
+reply = ask(submitter_finance, "How many queries do I have?")
+check("Finance submitter: 'How many queries do I have?' correctly reports none",
+      "no correction queries" in reply.lower())
+
+# 18. Logistics submitter -- a department that did not exist anywhere in
+# this codebase until this test created it, with a real sent query (1
+# unanswered, 1 answered). Proves the fix needs no department-specific code.
+for q in ("How many queries do I have?", "Have I answered everything?"):
+    reply = ask(submitter_logistics, q)
+    check(f"Logistics (brand-new department): '{q}' reports exactly 1 unanswered item",
+          "1 unanswered" in reply.lower())
+
+# 19. Role isolation on the new question type: a Finance submitter smuggling
+# Logistics' submission_id must still get Finance's own (empty) query state,
+# never Logistics' real unanswered item.
+reply = ask(submitter_finance, "How many queries do I have?", submission_id=sub_logistics.id)
+check("Role isolation holds for query-status questions: smuggled Logistics submission_id is ignored",
+      "no correction queries" in reply.lower() and "unanswered" not in reply.lower())
 
 print()
 db.close()

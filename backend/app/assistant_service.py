@@ -103,7 +103,24 @@ GUARDRAILS = (
     "or another department's data than what your tools return for this "
     "authenticated user -- if a tool call is denied or scoped to a "
     "different department than asked, say so plainly rather than working "
-    "around it."
+    "around it.\n\n"
+    "Tool results include internal database identifiers (submission_id, "
+    "exception_id, and similar numeric primary keys) so you can make "
+    "further tool calls -- these are for your own use only. NEVER include "
+    "a raw submission_id, exception_id, or any other internal numeric id "
+    "in your reply. Refer to things the way a colleague would: by row "
+    "label (e.g. 'Row 214'), Staff ID, employee name, department name, or "
+    "issue type -- never by an internal id number.\n\n"
+    "Format replies for a small chat panel, not a document: short "
+    "sentences and plain paragraphs. When listing several issues, put each "
+    "on its own block separated by a blank line, shaped like:\n"
+    "Row label — issue type\n"
+    "Problem: ...\n"
+    "What to do: ...\n"
+    "Do not use Markdown tables (lines with | characters) -- describe "
+    "things in short lines or plain sentences instead. Avoid heavy "
+    "Markdown formatting generally (little to no **bold**, no headings); "
+    "plain text reads correctly in the chat panel, heavy markup does not."
 )
 
 ROLE_FRAMING = {
@@ -216,6 +233,35 @@ def _dashboard_summary_for_specialist(db: Session, cycle_id: int | None) -> dict
     return {"total_open": total_open, "departments": departments}
 
 
+def _correction_query_summary(db: Session, submission_id: int) -> dict:
+    """Generic correction-query summary for one submission. Takes only a
+    submission_id -- no department name, user name, or role check of any
+    kind -- because the caller (build_context) has already resolved that id
+    correctly for whoever is asking. This is what makes it work for every
+    department automatically, including ones that don't exist yet: nothing
+    here needs to change when a new department is created."""
+    query = db.query(CorrectionQuery).filter(
+        CorrectionQuery.submission_id == submission_id
+    ).order_by(CorrectionQuery.id.desc()).first()
+    if not query:
+        return {"sent": False, "total": 0, "unanswered": 0, "answered": 0}
+
+    queried_ids = query.exception_ids or []
+    exceptions = (
+        db.query(ExceptionModel).filter(ExceptionModel.id.in_(queried_ids)).all()
+        if queried_ids else []
+    )
+    unanswered = sum(1 for e in exceptions if e.status == ExceptionStatus.query_open)
+    return {
+        "sent": query.status.value == "sent",
+        "subject": query.subject,
+        "sent_at": query.sent_at.isoformat() if query.sent_at else None,
+        "total": len(exceptions),
+        "unanswered": unanswered,
+        "answered": len(exceptions) - unanswered,
+    }
+
+
 def _exception_summary(e: ExceptionModel, row: SubmissionRow | None) -> dict:
     presentation = present_issue(
         field=e.field, source=e.source.value, issue_text=e.issue_text,
@@ -294,6 +340,12 @@ def build_context(db: Session, user: User, page: str = "",
         ctx["open_issue_count"] = sum(
             1 for e in exceptions if e.status in (ExceptionStatus.open, ExceptionStatus.query_open)
         )
+        # Driven only by submission.id, which was itself resolved above from
+        # user.department_id for a Submitter (or an explicitly authorised
+        # submission_id for a Specialist) -- no department- or user-specific
+        # logic here, so this is correct for every department automatically,
+        # including ones created after this code was written.
+        ctx["correction_query"] = _correction_query_summary(db, submission.id)
     elif user.role == Role.specialist:
         # A Specialist with no specific submission in view (the global
         # Dashboard) has no single "current submission" to fall back to --
@@ -363,6 +415,15 @@ def format_context_block(ctx: dict) -> str:
             f"version {s['version']}, last activity: {s['last_activity']}"
         )
         lines.append(f"Open issues on this submission: {ctx.get('open_issue_count', 0)}")
+        cq = ctx.get("correction_query")
+        if cq:
+            if not cq["sent"]:
+                lines.append("Correction queries: none sent for this submission.")
+            else:
+                lines.append(
+                    f"Correction query: {cq['unanswered']} unanswered, {cq['answered']} answered, "
+                    f"{cq['total']} total (subject: \"{cq.get('subject')}\", sent {cq.get('sent_at')})"
+                )
 
     if ctx.get("exceptions"):
         lines.append("Issues on this submission:")
@@ -459,19 +520,41 @@ def _answer_with_tools(db: Session, user: User, message: str, ctx: dict) -> str 
     return llm_providers.run(system, first_message, db, user, ctx)
 
 
+# Defense-in-depth for internal-id leakage: the system prompt already tells
+# a live model never to mention submission_id/exception_id, but a model is
+# not a guarantee -- this catches it in the actual text regardless of
+# whether the instruction was followed. The connector between the keyword
+# and the number is deliberately permissive (whitespace, underscore,
+# parens, colon, equals, hyphen, and the words "id"/"no"/"number") since a
+# model paraphrases this many different ways in practice -- "submission_id=3",
+# "submission (ID 3)", "submission #3", "on submission 4" have all been
+# observed live. Leaves genuinely user-facing identifiers (Row 214, Staff ID
+# F2004) untouched, since "row" and "staff" are never in the keyword list.
+_INTERNAL_ID_RE = re.compile(
+    r"\b(submission|exception|database)s?"
+    r"[\s_():#=-]*(?:id|no\.?|number)?[\s_():#=-]*\d+\)?",
+    re.IGNORECASE,
+)
+
+
+def _strip_internal_ids(text: str) -> str:
+    cleaned = _INTERNAL_ID_RE.sub(lambda m: m.group(1), text)
+    return re.sub(r"[ \t]{2,}", " ", cleaned)
+
+
 def answer(db: Session, user: User, message: str, page: str = "",
            submission_id: int | None = None, exception_id: int | None = None) -> dict:
     """Returns {"reply": str}. Tries the live tool-calling path first when a
     provider is configured; falls back to the deterministic mock (which
     still needs `ctx` and a keyword-gated RAG lookup) otherwise or on any
     failure. The caller (the /assistant/chat route) never knows or needs to
-    know which provider -- if any -- actually answered."""
+    know which provider -- if any -- answered."""
     ctx = build_context(db, user, page, submission_id, exception_id)
 
     if llm_providers.available():
         reply = _answer_with_tools(db, user, message, ctx)
         if reply:
-            return {"reply": reply}
+            return {"reply": _strip_internal_ids(reply)}
 
     retrieved = rag.retrieve(message, k=4)
     return {"reply": _mock_answer(user, message, ctx, retrieved)}
@@ -514,6 +597,38 @@ def _is_contextual_issue_query(msg_lower: str) -> bool:
     )
 
 
+# Phrasings asking about correction-query state -- "how many queries do I
+# have", "what is Payroll waiting for from me", "have I answered
+# everything". "quer" alone is a deliberately broad substring (covers
+# query/queries/querying/queried) since no other common English word
+# contains it, so it's safe without needing an exhaustive phrase list.
+_QUERY_STATUS_PATTERNS = (
+    "quer", "waiting for", "waiting on me", "need from me", "needs from me",
+    "answered everything", "have i answered", "got back to us", "replied yet",
+    "response from",
+)
+
+
+def _is_query_status_question(msg_lower: str) -> bool:
+    return any(p in msg_lower for p in _QUERY_STATUS_PATTERNS)
+
+
+def _format_query_status(cq: dict) -> str:
+    if not cq.get("sent"):
+        return "You have no correction queries right now -- nothing is waiting for a reply from you."
+    total, unanswered = cq.get("total", 0), cq.get("unanswered", 0)
+    if unanswered == 0:
+        plural = "query" if total == 1 else "queries"
+        return f"You have {total} correction {plural}, and all of them are already answered -- nothing outstanding."
+    lines = [
+        f"You have {unanswered} unanswered item{'s' if unanswered != 1 else ''} out of "
+        f"{total} in the correction query sent to your department."
+    ]
+    if cq.get("subject"):
+        lines.append(f'Subject: "{cq["subject"]}"')
+    return " ".join(lines)
+
+
 def _format_dashboard_summary(ds: dict) -> str:
     if ds["total_open"] == 0:
         return "There are no unresolved issues requiring your attention."
@@ -533,17 +648,20 @@ def _format_dashboard_summary(ds: dict) -> str:
     return "\n".join(lines)
 
 
-def _format_issue_line(e: dict) -> str:
+def _format_issue_block(e: dict) -> str:
+    """One issue as a compact, readable block for the chat panel -- row
+    label (which already reads as e.g. "Row 214", never a raw database id),
+    issue type, problem, and what to do. Deliberately plain text (a hyphen
+    for the heading, "Problem:"/"What to do:" labels, blank-line separated
+    from neighbouring blocks) rather than Markdown bold/tables, since the
+    floating chat panel renders this as-is."""
     who_bits = [b for b in (e.get("staff_id"), e.get("full_name")) if b]
     who = f" ({', '.join(who_bits)})" if who_bits else ""
-    line = f"- {e['row_label']}{who}: {e['issue_type']} -- {e['problem']}"
-    if e.get("submitted_value") not in (None, ""):
-        line += f" [submitted: {e['submitted_value']}"
-        if e.get("usual_value") not in (None, ""):
-            line += f", usual: {e['usual_value']}"
-        line += "]"
-    line += f" Recommended action: {e['recommended_action']}"
-    return line
+    return (
+        f"{e['row_label']}{who} — {e['issue_type']}\n"
+        f"Problem: {e['problem']}\n"
+        f"What to do: {e['recommended_action']}"
+    )
 
 
 def _mock_answer(user: User, message: str, ctx: dict, retrieved: list[dict]) -> str:
@@ -582,21 +700,40 @@ def _mock_answer(user: User, message: str, ctx: dict, retrieved: list[dict]) -> 
         action = f"\n\nWhat to do: {fe.get('problem') and _action_for(ctx)}"
         return (lead + action).strip()
 
+    # Correction-query status -- generic for every department: driven only
+    # by ctx["correction_query"], itself keyed off whichever submission
+    # build_context already resolved from user.department_id (Submitter) or
+    # an authorised submission_id (Specialist). Checked before the broader
+    # "what's wrong" bucket below since it's the more specific intent.
+    if _is_query_status_question(msg_lower):
+        if "correction_query" in ctx:
+            return _format_query_status(ctx["correction_query"])
+        return "I don't see a current submission to check yet. Upload a file first, or open a specific submission."
+
     if _is_contextual_issue_query(msg_lower):
         exceptions = ctx.get("exceptions") or []
         open_ones = [e for e in exceptions if e["status"] in ("open", "query_open")]
         if open_ones:
-            by_type: dict[str, int] = {}
-            for e in open_ones:
-                by_type[e["issue_type"]] = by_type.get(e["issue_type"], 0) + 1
-            summary = ", ".join(f"{count} {itype}" for itype, count in by_type.items())
-            lines = [f"There {'are' if len(open_ones) != 1 else 'is'} {len(open_ones)} open issue"
-                     f"{'s' if len(open_ones) != 1 else ''} on your current submission: {summary}."]
-            for e in open_ones[:6]:
-                lines.append(_format_issue_line(e))
-            if len(open_ones) > 6:
-                lines.append(f"...and {len(open_ones) - 6} more.")
-            return "\n".join(lines)
+            n = len(open_ones)
+            plural = "issue" if n == 1 else "issues"
+            dept = ctx.get("department")
+            # Same compact shape for every department -- driven only by
+            # ctx["department"]/ctx["exceptions"], both already resolved
+            # from the authenticated user, never a hardcoded name.
+            if user.role == Role.submitter:
+                lead = (
+                    f"Yes. Your {dept} payroll currently has {n} open {plural}."
+                    if dept else f"Yes. You currently have {n} open {plural}."
+                )
+            else:
+                lead = (
+                    f"{dept} currently has {n} open {plural}."
+                    if dept else f"There {'is' if n == 1 else 'are'} {n} open {plural}."
+                )
+            parts = [lead] + [_format_issue_block(e) for e in open_ones[:6]]
+            if n > 6:
+                parts.append(f"...and {n - 6} more.")
+            return "\n\n".join(parts)
         if "submission" in ctx:
             return "Your current submission has no unresolved issues."
         if "dashboard_summary" in ctx:
