@@ -4,6 +4,7 @@ import { Shell } from "../../components/Shell";
 import { SeverityBadge, IssueTypeBadge } from "../../components/StatusBadge";
 import { SubmissionDetailModal } from "../../components/SubmissionDetailModal";
 import { api, ApiError } from "../../api/client";
+import { useViewedSubmission } from "../../context/ViewedSubmissionContext";
 import type { ExceptionItem } from "../../types";
 
 interface ListResponse {
@@ -28,7 +29,8 @@ export default function ExceptionReview() {
   const [history, setHistory] = useState<number[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [viewingSubmission, setViewingSubmission] = useState<number | null>(null);
+  const { viewedSubmissionId: viewingSubmission, setViewedSubmissionId: setViewingSubmission } =
+    useViewedSubmission();
 
   async function load() {
     const d = await api.get<ListResponse>(`/exceptions?submission_id=${submissionId}`);
@@ -41,6 +43,14 @@ export default function ExceptionReview() {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [submissionId]);
+
+  // FloatingAssistant reads this context to know which submission is open
+  // in the modal (see ViewedSubmissionContext) -- clear it on unmount so a
+  // historical submission viewed here can never leak into a question asked
+  // on a different page after navigating away without closing the modal.
+  useEffect(() => {
+    return () => setViewingSubmission(null);
+  }, [setViewingSubmission]);
 
   useEffect(() => {
     setNote("");

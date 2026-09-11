@@ -111,6 +111,15 @@ GUARDRAILS = (
     "in your reply. Refer to things the way a colleague would: by row "
     "label (e.g. 'Row 214'), Staff ID, employee name, department name, or "
     "issue type -- never by an internal id number.\n\n"
+    "Tool results also include raw internal status values (e.g. "
+    "'needs_review', 'query_sent', 'query_open') -- these are database "
+    "enum values, not words to say to a person. Always translate them to "
+    "the plain label a person would recognise: needs_review -> 'Needs "
+    "Review', query_sent -> 'Query Sent', approved -> 'Approved', "
+    "not_submitted -> 'Not Submitted', open -> 'Open', accepted -> "
+    "'Accepted', rejected -> 'Rejected', query_open -> 'Query Open', "
+    "query_answered -> 'Query Answered'. Never write a raw snake_case "
+    "status value in your reply.\n\n"
     "Format replies for a small chat panel, not a document: short "
     "sentences and plain paragraphs. When listing several issues, put each "
     "on its own block separated by a blank line, shaped like:\n"
@@ -411,7 +420,8 @@ def format_context_block(ctx: dict) -> str:
     if "submission" in ctx:
         s = ctx["submission"]
         lines.append(
-            f"Current submission: {s['row_count']} rows, status {s['status']}, "
+            f"Current submission: {s['row_count']} rows, status "
+            f"{STATUS_LABELS.get(s['status'], s['status'])}, "
             f"version {s['version']}, last activity: {s['last_activity']}"
         )
         lines.append(f"Open issues on this submission: {ctx.get('open_issue_count', 0)}")
@@ -431,7 +441,8 @@ def format_context_block(ctx: dict) -> str:
             who = ", ".join(filter(None, [e.get("staff_id"), e.get("full_name")]))
             who_part = f", {who}" if who else ""
             lines.append(
-                f"  - [{e['status']}] {e['row_label']}{who_part}: {e['issue_type']} -- {e['problem']}"
+                f"  - [{STATUS_LABELS.get(e['status'], e['status'])}] {e['row_label']}"
+                f"{who_part}: {e['issue_type']} -- {e['problem']}"
             )
             if e.get("submitted_value") not in (None, ""):
                 usual_part = f", usual={e['usual_value']}" if e.get("usual_value") not in (None, "") else ""
@@ -530,16 +541,82 @@ def _answer_with_tools(db: Session, user: User, message: str, ctx: dict) -> str 
 # "submission (ID 3)", "submission #3", "on submission 4" have all been
 # observed live. Leaves genuinely user-facing identifiers (Row 214, Staff ID
 # F2004) untouched, since "row" and "staff" are never in the keyword list.
+#
+# A leading "(" and trailing ")" are captured as their own optional groups
+# (not folded into the id match itself) so the replacement can tell whether
+# the id sat inside a parenthetical aside, e.g. "(submission ID 20)". That
+# distinction matters: the old version only ever consumed a *trailing* ")",
+# so "(submission ID 20)" lost its number and closing paren but kept the
+# now-orphaned opening one -- "(submission is currently marked...". A
+# parenthetical that existed purely to carry the id has nothing left to say
+# once the id is gone, so it's dropped whole; an inline id with no
+# surrounding parens ("submission 4", "submission_id=3") still collapses to
+# just the bare word, exactly as before.
 _INTERNAL_ID_RE = re.compile(
-    r"\b(submission|exception|database)s?"
-    r"[\s_():#=-]*(?:id|no\.?|number)?[\s_():#=-]*\d+\)?",
+    r"(?P<paren>\(\s*)?"
+    r"\b(?P<word>submission|exception|database)s?"
+    r"[\s_():#=-]*(?:id|no\.?|number)?[\s_():#=-]*\d+"
+    r"(?P<close>\s*\))?",
     re.IGNORECASE,
 )
 
 
+def _strip_id_match(m: re.Match) -> str:
+    if m.group("paren") and m.group("close"):
+        return ""
+    return m.group("word")
+
+
 def _strip_internal_ids(text: str) -> str:
-    cleaned = _INTERNAL_ID_RE.sub(lambda m: m.group(1), text)
-    return re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = _INTERNAL_ID_RE.sub(_strip_id_match, text)
+    # Tidy whitespace/punctuation left behind by a removed parenthetical: a
+    # double space where "word (word)" collapsed to "word ", a space before
+    # trailing punctuation, or an empty "()" if only the interior matched.
+    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"[ \t]+([,.;:!?])", r"\1", cleaned)
+    return cleaned.strip()
+
+
+# Every *_Status enum value the assistant can ever see (in a tool result or
+# in build_context's own ctx dict) mapped to the label a person would
+# recognise -- see models.py's SubmissionStatus/ExceptionStatus/QueryStatus
+# for the source of truth, and frontend/src/components/StatusBadge.tsx's
+# STATUS_MAP for the equivalent UI-badge mapping (that one is sentence case
+# for a compact chip; this is Title Case, since these read as a normal
+# sentence: "currently marked as Needs Review").
+STATUS_LABELS: dict[str, str] = {
+    "not_submitted": "Not Submitted",
+    "needs_review": "Needs Review",
+    "query_sent": "Query Sent",
+    "approved": "Approved",
+    "open": "Open",
+    "accepted": "Accepted",
+    "rejected": "Rejected",
+    "query_open": "Query Open",
+    "query_answered": "Query Answered",
+    "draft": "Draft",
+    "sent": "Sent",
+    "answered": "Answered",
+}
+
+# Defense-in-depth for raw-status leakage, same rationale as
+# _strip_internal_ids above: the system prompt tells a live model to
+# translate these, but the regex is the actual guarantee. Only the
+# snake_case (underscore-containing) values are matched here -- those are
+# unambiguous database tokens that never occur in ordinary English, unlike
+# the single-word values (open, approved, sent, draft, ...), which are
+# already plain English and would corrupt normal sentences with nothing to
+# do with a status field if blindly replaced (e.g. "the file was sent" is
+# not a leak).
+_SNAKE_STATUS_RE = re.compile(
+    r"\b(" + "|".join(k for k in STATUS_LABELS if "_" in k) + r")\b",
+    re.IGNORECASE,
+)
+
+
+def _humanize_statuses(text: str) -> str:
+    return _SNAKE_STATUS_RE.sub(lambda m: STATUS_LABELS[m.group(1).lower()], text)
 
 
 def answer(db: Session, user: User, message: str, page: str = "",
@@ -554,7 +631,7 @@ def answer(db: Session, user: User, message: str, page: str = "",
     if llm_providers.available():
         reply = _answer_with_tools(db, user, message, ctx)
         if reply:
-            return {"reply": _strip_internal_ids(reply)}
+            return {"reply": _humanize_statuses(_strip_internal_ids(reply))}
 
     retrieved = rag.retrieve(message, k=4)
     return {"reply": _mock_answer(user, message, ctx, retrieved)}

@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { Shell } from "../../components/Shell";
 import { SubmissionDetailModal } from "../../components/SubmissionDetailModal";
 import { api } from "../../api/client";
+import { useViewedSubmission } from "../../context/ViewedSubmissionContext";
 import type { ExceptionItem } from "../../types";
 
 interface StatusResponse {
@@ -31,12 +32,21 @@ interface StatusResponse {
 
 export default function Status() {
   const [data, setData] = useState<StatusResponse | null>(null);
-  const [viewingSubmission, setViewingSubmission] = useState<number | null>(null);
+  const { viewedSubmissionId: viewingSubmission, setViewedSubmissionId: setViewingSubmission } =
+    useViewedSubmission();
   const navigate = useNavigate();
 
   useEffect(() => {
     api.get<StatusResponse>("/submissions/status").then(setData);
   }, []);
+
+  // FloatingAssistant reads this context to know which submission is open
+  // in the modal (see ViewedSubmissionContext) -- clear it on unmount so a
+  // historical submission viewed here can never leak into a question asked
+  // on a different page after navigating away without closing the modal.
+  useEffect(() => {
+    return () => setViewingSubmission(null);
+  }, [setViewingSubmission]);
 
   if (!data) {
     return (

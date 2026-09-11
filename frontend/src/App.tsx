@@ -1,5 +1,6 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
+import { ViewedSubmissionProvider } from "./context/ViewedSubmissionContext";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { FloatingAssistant } from "./components/FloatingAssistant";
 import { homeForRole } from "./types";
@@ -23,80 +24,82 @@ export default function App() {
   return (
     <BrowserRouter>
       <AuthProvider>
-        <Routes>
-          <Route path="/" element={<Root />} />
-          <Route path="/login" element={<Login />} />
+        <ViewedSubmissionProvider>
+          <Routes>
+            <Route path="/" element={<Root />} />
+            <Route path="/login" element={<Login />} />
 
-          <Route
-            path="/dashboard"
-            element={
-              <ProtectedRoute role="specialist">
-                <Dashboard />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/exceptions"
-            element={
-              <ProtectedRoute role="specialist">
-                <ExceptionsIndex />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/exceptions/:submissionId"
-            element={
-              <ProtectedRoute role="specialist">
-                <ExceptionReview />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/query-export"
-            element={
-              <ProtectedRoute role="specialist">
-                <QueryExport />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/dashboard"
+              element={
+                <ProtectedRoute role="specialist">
+                  <Dashboard />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/exceptions"
+              element={
+                <ProtectedRoute role="specialist">
+                  <ExceptionsIndex />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/exceptions/:submissionId"
+              element={
+                <ProtectedRoute role="specialist">
+                  <ExceptionReview />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/query-export"
+              element={
+                <ProtectedRoute role="specialist">
+                  <QueryExport />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/admin"
-            element={
-              <ProtectedRoute role="admin">
-                <CreateSubmitter />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/admin"
+              element={
+                <ProtectedRoute role="admin">
+                  <CreateSubmitter />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/submitter/upload"
-            element={
-              <ProtectedRoute role="submitter">
-                <Upload />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/submitter/status"
-            element={
-              <ProtectedRoute role="submitter">
-                <Status />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/submitter/answer/:exceptionId"
-            element={
-              <ProtectedRoute role="submitter">
-                <AnswerQuery />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/submitter/upload"
+              element={
+                <ProtectedRoute role="submitter">
+                  <Upload />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/submitter/status"
+              element={
+                <ProtectedRoute role="submitter">
+                  <Status />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/submitter/answer/:exceptionId"
+              element={
+                <ProtectedRoute role="submitter">
+                  <AnswerQuery />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-        <FloatingAssistant />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+          <FloatingAssistant />
+        </ViewedSubmissionProvider>
       </AuthProvider>
     </BrowserRouter>
   );

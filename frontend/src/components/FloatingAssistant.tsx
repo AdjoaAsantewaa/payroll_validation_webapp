@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
 import { api, ApiError } from "../api/client";
 import { useAuth } from "../context/AuthContext";
+import { useViewedSubmission } from "../context/ViewedSubmissionContext";
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -58,6 +59,7 @@ function extractIdsFromPath(pathname: string): { submissionId?: number; exceptio
 
 export function FloatingAssistant() {
   const { user } = useAuth();
+  const { viewedSubmissionId } = useViewedSubmission();
   const location = useLocation();
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -99,7 +101,17 @@ export function FloatingAssistant() {
     setInput("");
     setSending(true);
     try {
-      const { submissionId, exceptionId } = extractIdsFromPath(location.pathname);
+      const fromPath = extractIdsFromPath(location.pathname);
+      // A SubmissionDetailModal open on top of the current page always wins
+      // over whatever the URL implies: it's a client-side overlay (opening
+      // it never changes the route), and it's the more specific thing the
+      // person is actually looking at -- including a superseded version
+      // that's unrelated to the department's current submission. When it's
+      // open there's no single focused exception (the modal shows the
+      // whole submission), so exceptionId is dropped rather than kept from
+      // the URL.
+      const submissionId = viewedSubmissionId ?? fromPath.submissionId;
+      const exceptionId = viewedSubmissionId ? undefined : fromPath.exceptionId;
       const res = await api.post<{ reply: string }>("/assistant/chat", {
         message,
         page: location.pathname,
