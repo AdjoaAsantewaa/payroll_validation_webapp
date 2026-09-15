@@ -87,11 +87,8 @@ export default function Login() {
           </button>
         </form>
 
-        <div className="mt-5 rounded-md border border-dashed border-[#d8d8d8] bg-[#fafafa] p-3 text-[11px] leading-relaxed text-[#666]">
-          <span className="font-semibold text-[#333]">No role picker.</span> Auth returns the role
-          automatically — specialists land on the Dashboard, submitters land on Upload. For this
-          demo, choose a role to preview:
-          <div className="mt-2 flex gap-2">
+        <div className="mt-5 rounded-md border border-dashed border-[#d8d8d8] bg-[#fafafa] p-3">
+          <div className="flex gap-2">
             <button
               type="button"
               onClick={() => quickFill("specialist")}
@@ -107,7 +104,6 @@ export default function Login() {
               Submitter
             </button>
           </div>
-          <div className="mt-2 text-[10px] text-[#999]">Demo password: password123</div>
         </div>
       </div>
     </div>
