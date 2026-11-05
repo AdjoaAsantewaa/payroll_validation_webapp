@@ -54,6 +54,17 @@ class CreateSubmitterRequest(BaseModel):
     email: str
     department_id: int
 
+class CreateSpecialistRequest(BaseModel):
+    name: str
+    email: str
+
+
+class CreateSpecialistResponse(BaseModel):
+    id: int
+    name: str
+    email: str
+    temporary_password: str
+    email_sent: bool
 
 class SubmitterOut(BaseModel):
     id: int
