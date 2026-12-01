@@ -100,13 +100,6 @@ export function SubmissionDetailModal({
               )}
             </div>
 
-            {!data.file_retained && (
-              <div className="mb-4 rounded-md bg-[#f6f6f6] px-3 py-2 text-[11px] text-[#666]">
-                The original file isn't stored — this is the parsed submission record (rows,
-                validation results, queries, and outcome).
-              </div>
-            )}
-
             <div className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-[#8a8a8a]">
               Validation results ({data.exceptions.length})
             </div>
